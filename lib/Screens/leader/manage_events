@@ -1,0 +1,236 @@
+import 'package:flutter/material.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:digital_club_mangement/constants.dart';
+import 'package:digital_club_mangement/Screens/leader/add_event.dart';
+
+class ManageEventsPage extends StatefulWidget {
+  const ManageEventsPage({Key? key}) : super(key: key);
+
+  @override
+  _ManageEventsPageState createState() => _ManageEventsPageState();
+}
+
+class _ManageEventsPageState extends State<ManageEventsPage> {
+  final _supabase = Supabase.instance.client;
+  List<int> _clubIds = [];
+  bool _loadingClubs = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadLeaderClubs();
+  }
+
+  Future<void> _loadLeaderClubs() async {
+    final user = _supabase.auth.currentUser;
+    if (user == null) {
+      setState(() => _loadingClubs = false);
+      return;
+    }
+
+    try {
+      final data = await _supabase
+          .from('club_membership')
+          .select('club_id')
+          .eq('user_id', user.id)
+          .eq('is_leader', true);
+
+      final ids = (data as List)
+          .map<int>((row) => (row['club_id'] as num).toInt())
+          .toList();
+
+      setState(() {
+        _clubIds = ids;
+        _loadingClubs = false;
+      });
+    } catch (e) {
+      debugPrint("Error loading leader club IDs: $e");
+      setState(() => _loadingClubs = false);
+    }
+  }
+
+  Future<List<dynamic>> _fetchEvents(String status) async {
+    if (_clubIds.isEmpty) return [];
+
+    try {
+      final data = await _supabase
+          .from('events')
+          .select('*')
+          .in_('club', _clubIds)
+          .eq('status', status)
+          .order('event_date', ascending: true);
+
+      return data as List<dynamic>;
+    } catch (e) {
+      debugPrint("Error fetching '$status' events: $e");
+      return [];
+    }
+  }
+
+  Widget _buildEventList(String status) {
+    return FutureBuilder<List<dynamic>>(
+      future: _fetchEvents(status),
+      builder: (context, snapshot) {
+        if (snapshot.connectionState == ConnectionState.waiting) {
+          return const Center(child: CircularProgressIndicator());
+        }
+        if (snapshot.hasError) {
+          return Center(child: Text("Error: ${snapshot.error}"));
+        }
+        final events = snapshot.data ?? [];
+        if (events.isEmpty) {
+          return const Center(child: Text("No events found."));
+        }
+        return ListView.builder(
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          itemCount: events.length,
+          itemBuilder: (context, i) {
+            final e = events[i];
+            final rawDate = e['event_date'] as String?;
+            final eventDate = rawDate != null
+                ? DateTime.parse(rawDate).toLocal()
+                : null;
+            final rawRequest = e['request_date'] as String?;
+            final requestDate = rawRequest != null
+                ? DateTime.parse(rawRequest).toLocal()
+                : null;
+
+            return Card(
+              elevation: 4,
+              margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(16),
+              ),
+              // Match default ClubDetails card style
+              color: Theme.of(context).cardColor,
+              child: ExpansionTile(
+                tilePadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                childrenPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                collapsedBackgroundColor: Theme.of(context).cardColor,
+                backgroundColor: Theme.of(context).cardColor,
+                collapsedShape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(16),
+                ),
+                title: Text(
+                  e['title'] ?? 'Untitled',
+                  style: TextStyle(
+                    fontWeight: FontWeight.bold,
+                    fontSize: 16,
+                    color: Colors.grey[900],
+                  ),
+                ),
+                subtitle: Text(
+                  eventDate != null
+                      ? 'On ${eventDate.day}/${eventDate.month}/${eventDate.year} at ${eventDate.hour.toString().padLeft(2, '0')}:${eventDate.minute.toString().padLeft(2, '0')}'
+                      : 'No date',
+                  style: TextStyle(
+                    color: Colors.grey[600],
+                    fontSize: 13,
+                  ),
+                ),
+                children: [
+                  if (e['description'] != null)
+                    _detailRow(Icons.description, 'Description', e['description']),
+                  if (requestDate != null)
+                    _detailRow(
+                      Icons.calendar_today,
+                      'Requested',
+                      '${requestDate.day}/${requestDate.month}/${requestDate.year} ${requestDate.hour.toString().padLeft(2, '0')}:${requestDate.minute.toString().padLeft(2, '0')}',
+                    ),
+                  _detailRow(Icons.list_alt, 'Needs', e['needs']),
+                  _detailRow(Icons.group, 'Participants', e['participants']),
+                ],
+                trailing: const Icon(Icons.expand_more),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Widget _detailRow(IconData icon, String label, String? value) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(icon, size: 18, color: kPrimaryColor),
+          const SizedBox(width: 8),
+          Flexible(
+            child: RichText(
+              text: TextSpan(
+                style: TextStyle(color: Colors.grey[800], fontSize: 14),
+                children: [
+                  TextSpan(
+                    text: '$label: ',
+                    style: const TextStyle(fontWeight: FontWeight.bold),
+                  ),
+                  TextSpan(text: value ?? 'None'),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_loadingClubs) {
+      return const Scaffold(
+        body: Center(child: CircularProgressIndicator()),
+      );
+    }
+
+    if (_clubIds.isEmpty) {
+      return Scaffold(
+        appBar: AppBar(
+          title: const Text('Manage Events'),
+          backgroundColor: kPrimaryColor,
+          leading: BackButton(color: alternateColor),
+        ),
+        body: const Center(child: Text("You aren’t a leader in any club.")),
+      );
+    }
+
+    return DefaultTabController(
+      length: 2,
+      child: Scaffold(
+        appBar: AppBar(
+          leading: BackButton(color: alternateColor),
+          title: const Text('Manage Events', style: TextStyle(color: Colors.white)),
+          backgroundColor: kPrimaryColor,
+          bottom: TabBar(
+            // slider color
+            indicatorColor: kPrimaryLightColor,
+            labelColor: Colors.white,
+            unselectedLabelColor: Colors.white70,
+            tabs: const [
+              Tab(text: 'Pending'),
+              Tab(text: 'Declined'),
+            ],
+          ),
+        ),
+        body: TabBarView(
+          children: [
+            _buildEventList('pending'),
+            _buildEventList('declined'),
+          ],
+        ),
+        floatingActionButton: FloatingActionButton(
+          backgroundColor: kPrimaryColor,
+          foregroundColor: alternateColor,
+          child: const Icon(Icons.add),
+          onPressed: () async {
+            final created = await Navigator.of(context).push<bool>(
+              MaterialPageRoute(builder: (_) => const AddEventScreen()),
+            );
+            if (created == true) setState(() {});
+          },
+        ),
+      ),
+    );
+  }
+}
